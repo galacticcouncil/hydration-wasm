@@ -54,7 +54,12 @@ pub fn calculate_slashed_points(
 }
 
 #[wasm_bindgen]
-pub fn calculate_period_number(period_length: String, block_number: String, six_sec_block_since: String) -> String {
+pub fn calculate_period_number(
+    period_length: String,
+    block_number: String,
+    six_sec_block_since: String,
+    two_sec_block_since: Option<String>,
+) -> String {
     let (period_length, block_number, six_sec_block_since) = to_u128!(period_length, block_number, six_sec_block_since);
     let period_length = match std::num::NonZeroU128::try_from(period_length) {
         Ok(v) => v,
@@ -66,7 +71,26 @@ pub fn calculate_period_number(period_length: String, block_number: String, six_
         Err(_) => return error(),
     };
 
-    hydra_dx_math::staking::calculate_period_number(period_length, block_number, six_sec_block_since).to_string()
+    // without the 2s switch block the math keeps the 6s formula
+    let two_sec_block_since = match two_sec_block_since {
+        None => six_sec_block_since,
+        Some(v) => match v
+            .parse::<u128>()
+            .ok()
+            .and_then(|v| std::num::NonZeroU128::try_from(v).ok())
+        {
+            Some(v) => v,
+            None => return error(),
+        },
+    };
+
+    hydra_dx_math::staking::calculate_period_number(
+        period_length,
+        block_number,
+        six_sec_block_since,
+        two_sec_block_since,
+    )
+    .to_string()
 }
 
 #[wasm_bindgen]
@@ -199,24 +223,60 @@ mod tests {
     }
 
     #[test]
+    fn calculate_period_number_should_use_two_sec_block_since() {
+        let period = |two_sec: Option<&str>| {
+            calculate_period_number(
+                1_000_u128.to_string(),
+                2_000_000_u128.to_string(),
+                999_999u128.to_string(),
+                two_sec.map(String::from),
+            )
+        };
+        assert_eq!(period(Some("999999")), period(None));
+        assert_eq!(period(None), 1_499_u128.to_string());
+        assert_eq!(period(Some("1500000")), 1_333_u128.to_string());
+        assert_eq!(period(Some("0")), "-1");
+    }
+
+    #[test]
     fn calculate_period_number_should_work() {
         assert_eq!(
-            calculate_period_number(1_u128.to_string(), 12_341_u128.to_string(), 999_999u128.to_string()),
+            calculate_period_number(
+                1_u128.to_string(),
+                12_341_u128.to_string(),
+                999_999u128.to_string(),
+                None
+            ),
             12_341_u128.to_string()
         );
 
         assert_eq!(
-            calculate_period_number(1_000_u128.to_string(), 12_341_u128.to_string(), 999_999u128.to_string()),
+            calculate_period_number(
+                1_000_u128.to_string(),
+                12_341_u128.to_string(),
+                999_999u128.to_string(),
+                None
+            ),
             12_u128.to_string()
         );
 
         assert_eq!(
-            calculate_period_number(1_000_u128.to_string(), 1_u128.to_string(), 999_999u128.to_string()),
+            calculate_period_number(
+                1_000_u128.to_string(),
+                1_u128.to_string(),
+                999_999u128.to_string(),
+                None
+            ),
             0_u128.to_string()
         );
 
         assert_eq!(
-            calculate_period_number(82_u128.to_string(), 12_341_u128.to_string(), 999_999u128.to_string()),
+            calculate_period_number(
+                82_u128.to_string(),
+                12_341_u128.to_string(),
+                999_999u128.to_string(),
+                None
+            ),
             150_u128.to_string()
         );
     }
