@@ -75,6 +75,7 @@ pub fn iterated_balance_ema(iterations: String, prev: String, incoming: String, 
 mod tests {
     use super::*;
     use hydra_dx_math::ema::smoothing_from_period;
+    use sp_arithmetic::FixedPointNumber;
 
     #[test]
     fn iterated_price_ema_should_work() {
@@ -89,8 +90,10 @@ mod tests {
             incoming_price.d.to_string(),
             smoothing.to_bits().to_string(),
         );
-        let expected = FixedU128::from((5, 1)).to_string();
-        assert_eq!(next_price, expected);
+        // a rising price averages the reciprocals: 1 / (3/4 * 1/4 + 1/4 * 1/8) = 32/7
+        let expected = FixedU128::checked_from_rational(32, 7).unwrap();
+        let next: u128 = next_price.parse().unwrap();
+        assert!(next.abs_diff(expected.into_inner()) <= 1, "{next} != {expected:?}");
     }
 
     #[test]

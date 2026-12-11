@@ -5,6 +5,7 @@ use hydra_dx_math::dynamic_fees::types::{FeeParams, OracleEntry};
 use hydra_dx_math::omnipool::types::{
     AssetReserveState, HubTradeSlipFees, Position as OmnipoolPosition, SignedBalance, TradeSlipFees,
 };
+use hydra_dx_math::omnipool::{apply_slip_fee_level, FULL_SLIP_FEE_LEVEL};
 use sp_arithmetic::{FixedPointNumber, FixedU128, Permill};
 
 macro_rules! parse_into {
@@ -16,6 +17,19 @@ macro_rules! parse_into {
         };
         r
     }};
+}
+
+/// `Permill::from_float` truncates, which loses 1 ppm on about 1% of decimal fee strings.
+fn permill(value: f64) -> Permill {
+    Permill::from_parts((value.clamp(0., 1.) * 1_000_000.).round() as u32)
+}
+
+/// Slip fee level in percent of the full fee, as stored in `Omnipool.SlipFeeLevel`. Omitted = 100.
+fn parse_slip_fee_level(level: Option<String>) -> Option<u8> {
+    match level {
+        None => Some(FULL_SLIP_FEE_LEVEL),
+        Some(level) => level.parse::<u8>().ok(),
+    }
 }
 
 #[wasm_bindgen]
@@ -48,7 +62,7 @@ pub fn calculate_shares(
 pub fn calculate_withdrawal_fee(spot_price: String, oracle_price: String, min_withdrawal_fee: String) -> String {
     let spot_price = FixedU128::from_rational(parse_into!(u128, spot_price, error()), FixedU128::DIV);
     let oracle_price = FixedU128::from_rational(parse_into!(u128, oracle_price, error()), FixedU128::DIV);
-    let min_fee = Permill::from_float(parse_into!(f64, min_withdrawal_fee, error()));
+    let min_fee = permill(parse_into!(f64, min_withdrawal_fee, error()));
 
     hydra_dx_math::omnipool::calculate_withdrawal_fee(spot_price, oracle_price, min_fee).to_string()
 }
@@ -166,9 +180,9 @@ pub fn recalculate_asset_fee(
     let current_liquidity = parse_into!(u128, current_asset_liquidity, error());
 
     let block_difference = parse_into!(u128, block_difference, error());
-    let previous_fee = Permill::from_float(parse_into!(f64, previous_fee, error()));
-    let min_fee = Permill::from_float(parse_into!(f64, min_fee, error()));
-    let max_fee = Permill::from_float(parse_into!(f64, max_fee, error()));
+    let previous_fee = permill(parse_into!(f64, previous_fee, error()));
+    let min_fee = permill(parse_into!(f64, min_fee, error()));
+    let max_fee = permill(parse_into!(f64, max_fee, error()));
     let decay = FixedU128::from_rational(parse_into!(u128, decay, error()), FixedU128::DIV);
     let amplification = FixedU128::from_rational(parse_into!(u128, amplification, error()), FixedU128::DIV);
 
@@ -218,9 +232,9 @@ pub fn recalculate_protocol_fee(
     let current_liquidity = parse_into!(u128, current_asset_liquidity, error());
 
     let block_difference = parse_into!(u128, block_difference, error());
-    let previous_fee = Permill::from_float(parse_into!(f64, previous_fee, error()));
-    let min_fee = Permill::from_float(parse_into!(f64, min_fee, error()));
-    let max_fee = Permill::from_float(parse_into!(f64, max_fee, error()));
+    let previous_fee = permill(parse_into!(f64, previous_fee, error()));
+    let min_fee = permill(parse_into!(f64, min_fee, error()));
+    let max_fee = permill(parse_into!(f64, max_fee, error()));
     let decay = FixedU128::from_rational(parse_into!(u128, decay, error()), FixedU128::DIV);
     let amplification = FixedU128::from_rational(parse_into!(u128, amplification, error()), FixedU128::DIV);
 
@@ -366,6 +380,8 @@ mod tests {
             "0".to_string(),                    // no asset fee
             "0".to_string(),                    // no protocol fee
             "0".to_string(),                    // no slip fee
+            None,
+            None,
         );
         assert_ne!(result, "-1");
         let amount_out: u128 = result.parse().unwrap();
@@ -388,6 +404,8 @@ mod tests {
             "0".to_string(),
             "0".to_string(),
             "0".to_string(),
+            None,
+            None,
         );
 
         let with_fee_result = calculate_out_given_in(
@@ -401,12 +419,19 @@ mod tests {
             "0.01".to_string(), // 1% asset fee
             "0".to_string(),
             "0".to_string(),
+            None,
+            None,
         );
 
         let no_fee: u128 = no_fee_result.parse().unwrap();
         let with_fee: u128 = with_fee_result.parse().unwrap();
         // Asset fee should reduce the output
-        assert!(with_fee < no_fee, "with_fee {} should be less than no_fee {}", with_fee, no_fee);
+        assert!(
+            with_fee < no_fee,
+            "with_fee {} should be less than no_fee {}",
+            with_fee,
+            no_fee
+        );
     }
 
     #[test]
@@ -424,6 +449,8 @@ mod tests {
             "0.0025".to_string(),
             "0.0005".to_string(),
             "0".to_string(), // no slip
+            None,
+            None,
         );
 
         let with_slip = calculate_out_given_in(
@@ -437,6 +464,8 @@ mod tests {
             "0.0025".to_string(),
             "0.0005".to_string(),
             "0.05".to_string(), // 5% max slip fee
+            None,
+            None,
         );
 
         assert_ne!(no_slip, "-1");
@@ -467,6 +496,8 @@ mod tests {
             "0.0025".to_string(),
             "0.0005".to_string(),
             "0".to_string(),
+            None,
+            None,
         );
 
         let zero_slip = calculate_out_given_in(
@@ -480,9 +511,14 @@ mod tests {
             "0.0025".to_string(),
             "0.0005".to_string(),
             "0.0".to_string(), // explicitly zero
+            None,
+            None,
         );
 
-        assert_eq!(no_slip, zero_slip, "Zero max_slip_fee should behave identically to no slip");
+        assert_eq!(
+            no_slip, zero_slip,
+            "Zero max_slip_fee should behave identically to no slip"
+        );
     }
 
     #[test]
@@ -499,6 +535,8 @@ mod tests {
             "0".to_string(),
             "0".to_string(),
             "0".to_string(),
+            None,
+            None,
         );
         assert_ne!(result, "-1");
         let amount_in: u128 = result.parse().unwrap();
@@ -519,6 +557,8 @@ mod tests {
             "0.0025".to_string(),
             "0.0005".to_string(),
             "0".to_string(),
+            None,
+            None,
         );
 
         let with_slip = calculate_in_given_out(
@@ -532,6 +572,8 @@ mod tests {
             "0.0025".to_string(),
             "0.0005".to_string(),
             "0.05".to_string(), // 5% max slip fee
+            None,
+            None,
         );
 
         assert_ne!(no_slip, "-1");
@@ -562,6 +604,8 @@ mod tests {
             "0.0025".to_string(),
             "0.0005".to_string(),
             "0".to_string(),
+            None,
+            None,
         );
 
         let zero_slip = calculate_in_given_out(
@@ -575,9 +619,284 @@ mod tests {
             "0.0025".to_string(),
             "0.0005".to_string(),
             "0.0".to_string(),
+            None,
+            None,
         );
 
-        assert_eq!(no_slip, zero_slip, "Zero max_slip_fee should behave identically to no slip");
+        assert_eq!(
+            no_slip, zero_slip,
+            "Zero max_slip_fee should behave identically to no slip"
+        );
+    }
+
+    fn sell_with_levels(max_slip_fee: &str, level_in: Option<&str>, level_out: Option<&str>) -> String {
+        let unit: u128 = 1_000_000_000_000;
+        calculate_out_given_in(
+            to_string(10_000_000 * unit),
+            to_string(10_000_000 * unit),
+            to_string(10_000_000 * unit),
+            to_string(500_000 * unit),
+            to_string(5_000_000 * unit),
+            to_string(500_000 * unit),
+            to_string(100_000 * unit),
+            "0.0025".to_string(),
+            "0.0005".to_string(),
+            max_slip_fee.to_string(),
+            level_in.map(String::from),
+            level_out.map(String::from),
+        )
+    }
+
+    fn buy_with_levels(max_slip_fee: &str, level_in: Option<&str>, level_out: Option<&str>) -> String {
+        let unit: u128 = 1_000_000_000_000;
+        calculate_in_given_out(
+            to_string(10_000_000 * unit),
+            to_string(10_000_000 * unit),
+            to_string(10_000_000 * unit),
+            to_string(500_000 * unit),
+            to_string(5_000_000 * unit),
+            to_string(500_000 * unit),
+            to_string(1000 * unit),
+            "0.0025".to_string(),
+            "0.0005".to_string(),
+            max_slip_fee.to_string(),
+            level_in.map(String::from),
+            level_out.map(String::from),
+        )
+    }
+
+    fn amount(result: String) -> u128 {
+        assert_ne!(result, "-1");
+        result.parse().unwrap()
+    }
+
+    #[test]
+    fn sell_with_full_slip_fee_levels_should_match_no_levels() {
+        assert_eq!(
+            sell_with_levels("0.05", Some("100"), Some("100")),
+            sell_with_levels("0.05", None, None)
+        );
+    }
+
+    #[test]
+    fn sell_with_higher_level_in_should_reduce_output() {
+        let default = amount(sell_with_levels("0.05", None, None));
+        let raised = amount(sell_with_levels("0.05", Some("200"), None));
+        assert!(raised < default, "{} < {}", raised, default);
+    }
+
+    #[test]
+    fn sell_with_higher_level_out_should_reduce_output() {
+        let default = amount(sell_with_levels("0.05", None, None));
+        let raised = amount(sell_with_levels("0.05", None, Some("200")));
+        assert!(raised < default, "{} < {}", raised, default);
+    }
+
+    #[test]
+    fn sell_with_lower_levels_should_increase_output() {
+        let default = amount(sell_with_levels("0.05", None, None));
+        let lowered = amount(sell_with_levels("0.05", Some("50"), Some("50")));
+        assert!(lowered > default, "{} > {}", lowered, default);
+    }
+
+    #[test]
+    fn sell_with_zero_levels_should_match_no_slip_fee() {
+        assert_eq!(
+            sell_with_levels("0.05", Some("0"), Some("0")),
+            sell_with_levels("0", None, None)
+        );
+    }
+
+    #[test]
+    fn buy_with_higher_levels_should_increase_cost() {
+        let default = amount(buy_with_levels("0.05", None, None));
+        let raised_in = amount(buy_with_levels("0.05", Some("200"), None));
+        let raised_out = amount(buy_with_levels("0.05", None, Some("200")));
+        assert!(raised_in > default, "{} > {}", raised_in, default);
+        assert!(raised_out > default, "{} > {}", raised_out, default);
+    }
+
+    #[test]
+    fn buy_with_zero_levels_should_match_no_slip_fee() {
+        assert_eq!(
+            buy_with_levels("0.05", Some("0"), Some("0")),
+            buy_with_levels("0", None, None)
+        );
+    }
+
+    #[test]
+    fn invalid_slip_fee_level_should_fail() {
+        assert_eq!(sell_with_levels("0.05", Some("256"), None), "-1");
+        assert_eq!(sell_with_levels("0.05", None, Some("-1")), "-1");
+        assert_eq!(buy_with_levels("0.05", Some(""), None), "-1");
+    }
+
+    // Chain parity: pool, amounts and expected values are the ones the omnipool pallet executes and
+    // pins in hydration-node `pallets/omnipool/src/tests/slip_fee_level.rs` (`*_PINNED` tables).
+    // Token: 2000 reserve / 1300 hub reserve, HDX: 10_000 / 10_000. Rows are (level_in, level_out, amount).
+    const ONE: u128 = 1_000_000_000_000;
+
+    fn pallet_trade(
+        f: fn(
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        ) -> String,
+        amount: u128,
+        level_in: u8,
+        level_out: u8,
+    ) -> u128 {
+        f(
+            to_string(2000 * ONE),
+            to_string(1300 * ONE),
+            to_string(2000 * ONE),
+            to_string(10_000 * ONE),
+            to_string(10_000 * ONE),
+            to_string(10_000 * ONE),
+            to_string(amount),
+            "0".to_string(),
+            "0".to_string(),
+            "0.5".to_string(),
+            Some(level_in.to_string()),
+            Some(level_out.to_string()),
+        )
+        .parse()
+        .unwrap()
+    }
+
+    fn pallet_hub_trade(
+        f: fn(String, String, String, String, String, String, Option<String>) -> String,
+        amount: u128,
+        level_out: u8,
+    ) -> u128 {
+        f(
+            to_string(2000 * ONE),
+            to_string(1300 * ONE),
+            to_string(2000 * ONE),
+            to_string(amount),
+            "0.0025".to_string(),
+            "1".to_string(),
+            Some(level_out.to_string()),
+        )
+        .parse()
+        .unwrap()
+    }
+
+    #[test]
+    fn sell_should_match_pallet_when_slip_fee_levels_are_set() {
+        let pinned: [(u8, u8, u128); 10] = [
+            (100, 100, 30_724_665_785_933),
+            (50, 100, 31_120_952_779_938),
+            (10, 100, 31_430_962_105_069),
+            (0, 100, 31_507_513_330_101),
+            (100, 50, 30_771_938_662_482),
+            (100, 10, 30_809_861_829_619),
+            (100, 0, 30_819_357_230_998),
+            (50, 50, 31_169_453_935_143),
+            (10, 10, 31_520_125_814_270),
+            (0, 0, 31_607_099_440_796),
+        ];
+        for (level_in, level_out, expected) in pinned {
+            let actual = pallet_trade(calculate_out_given_in, 50 * ONE, level_in, level_out);
+            assert_eq!(actual, expected, "sell at {level_in}%/{level_out}%");
+        }
+    }
+
+    #[test]
+    fn buy_should_match_pallet_when_slip_fee_levels_are_set() {
+        let pinned: [(u8, u8, u128); 10] = [
+            (100, 100, 15_658_737_521_062),
+            (50, 100, 15_596_232_147_651),
+            (10, 100, 15_547_282_355_729),
+            (0, 100, 15_535_187_199_009),
+            (100, 50, 15_650_771_711_402),
+            (100, 10, 15_644_404_897_363),
+            (100, 0, 15_642_814_003_263),
+            (50, 50, 15_588_330_532_813),
+            (10, 10, 15_533_154_685_886),
+            (0, 0, 15_519_515_791_109),
+        ];
+        for (level_in, level_out, expected) in pinned {
+            let actual = pallet_trade(calculate_in_given_out, 10 * ONE, level_in, level_out);
+            assert_eq!(actual, expected, "buy at {level_in}%/{level_out}%");
+        }
+    }
+
+    #[test]
+    fn sell_lrna_should_match_pallet_when_slip_fee_level_is_set() {
+        let pinned: [(u8, u128); 4] = [
+            (100, 71_250_000_000_000),
+            (50, 72_545_454_545_453),
+            (10, 73_616_236_162_361),
+            (0, 73_888_888_888_888),
+        ];
+        for (level_out, expected) in pinned {
+            let actual = pallet_hub_trade(calculate_out_given_lrna_in, 50 * ONE, level_out);
+            assert_eq!(actual, expected, "sell lrna at {level_out}%");
+        }
+    }
+
+    #[test]
+    fn buy_for_lrna_should_match_pallet_when_slip_fee_level_is_set() {
+        let pinned: [(u8, u128); 4] = [
+            (100, 6_582_278_481_014),
+            (50, 6_565_656_565_658),
+            (10, 6_552_419_354_840),
+            (0, 6_549_118_387_910),
+        ];
+        for (level_out, expected) in pinned {
+            let actual = pallet_hub_trade(calculate_lrna_in_given_out, 10 * ONE, level_out);
+            assert_eq!(actual, expected, "buy for lrna at {level_out}%");
+        }
+    }
+
+    // Fees arrive as decimal strings: every Permill value must come back exactly.
+    #[test]
+    fn permill_should_survive_decimal_string_round_trip() {
+        for parts in 0..=1_000_000u32 {
+            let parsed: f64 = (parts as f64 / 1_000_000.0).to_string().parse().unwrap();
+            assert_eq!(permill(parsed), Permill::from_parts(parts));
+        }
+    }
+
+    #[test]
+    fn lrna_trades_should_apply_slip_fee_level() {
+        let unit: u128 = 1_000_000_000_000;
+        let sell = |level: Option<&str>| {
+            amount(calculate_out_given_lrna_in(
+                to_string(500_000 * unit),
+                to_string(5_000_000 * unit),
+                to_string(500_000 * unit),
+                to_string(100_000 * unit),
+                "0.0025".to_string(),
+                "0.05".to_string(),
+                level.map(String::from),
+            ))
+        };
+        let buy = |level: Option<&str>| {
+            amount(calculate_lrna_in_given_out(
+                to_string(500_000 * unit),
+                to_string(5_000_000 * unit),
+                to_string(500_000 * unit),
+                to_string(1000 * unit),
+                "0.0025".to_string(),
+                "0.05".to_string(),
+                level.map(String::from),
+            ))
+        };
+        assert_eq!(sell(Some("100")), sell(None));
+        assert!(sell(Some("200")) < sell(None));
+        assert!(buy(Some("200")) > buy(None));
+        assert!(buy(Some("0")) < buy(None));
     }
 
     #[test]
@@ -590,6 +909,7 @@ mod tests {
             to_string(10_000 * unit), // sell 10K LRNA
             "0.0025".to_string(),
             "0".to_string(), // no slip
+            None,
         );
         assert_ne!(result, "-1");
         let amount_out: u128 = result.parse().unwrap();
@@ -606,6 +926,7 @@ mod tests {
             to_string(100_000 * unit),
             "0.0025".to_string(),
             "0".to_string(),
+            None,
         );
 
         let with_slip = calculate_out_given_lrna_in(
@@ -615,6 +936,7 @@ mod tests {
             to_string(100_000 * unit),
             "0.0025".to_string(),
             "0.05".to_string(), // 5% max slip fee
+            None,
         );
 
         assert_ne!(no_slip, "-1");
@@ -641,6 +963,7 @@ mod tests {
             to_string(10_000 * unit),
             "0.0025".to_string(),
             "0".to_string(),
+            None,
         );
 
         let zero_slip = calculate_out_given_lrna_in(
@@ -650,9 +973,13 @@ mod tests {
             to_string(10_000 * unit),
             "0.0025".to_string(),
             "0.0".to_string(),
+            None,
         );
 
-        assert_eq!(no_slip, zero_slip, "Zero max_slip_fee should behave identically to no slip");
+        assert_eq!(
+            no_slip, zero_slip,
+            "Zero max_slip_fee should behave identically to no slip"
+        );
     }
 
     #[test]
@@ -665,6 +992,7 @@ mod tests {
             to_string(1000 * unit), // buy 1000 DOT
             "0.0025".to_string(),
             "0".to_string(),
+            None,
         );
         assert_ne!(result, "-1");
         let lrna_cost: u128 = result.parse().unwrap();
@@ -683,6 +1011,7 @@ mod tests {
             to_string(1000 * unit),
             "0.0025".to_string(),
             "0".to_string(),
+            None,
         );
 
         let with_slip = calculate_lrna_in_given_out(
@@ -692,6 +1021,7 @@ mod tests {
             to_string(1000 * unit),
             "0.0025".to_string(),
             "0.05".to_string(),
+            None,
         );
 
         assert_ne!(no_slip, "-1");
@@ -718,6 +1048,7 @@ mod tests {
             to_string(1000 * unit),
             "0.0025".to_string(),
             "0".to_string(),
+            None,
         );
 
         let zero_slip = calculate_lrna_in_given_out(
@@ -727,9 +1058,13 @@ mod tests {
             to_string(1000 * unit),
             "0.0025".to_string(),
             "0.0".to_string(),
+            None,
         );
 
-        assert_eq!(no_slip, zero_slip, "Zero max_slip_fee should behave identically to no slip");
+        assert_eq!(
+            no_slip, zero_slip,
+            "Zero max_slip_fee should behave identically to no slip"
+        );
     }
 
     #[test]
@@ -748,6 +1083,8 @@ mod tests {
             "0.0025".to_string(),
             "0.0005".to_string(),
             "0.05".to_string(),
+            None,
+            None,
         );
         assert_ne!(sell_result, "-1");
         let tokens_out: u128 = sell_result.parse().unwrap();
@@ -763,6 +1100,8 @@ mod tests {
             "0.0025".to_string(),
             "0.0005".to_string(),
             "0.05".to_string(),
+            None,
+            None,
         );
         assert_ne!(buy_result, "-1");
         let cost_back: u128 = buy_result.parse().unwrap();
@@ -798,6 +1137,8 @@ mod tests {
             "0".to_string(),
             "0".to_string(),
             "0".to_string(),
+            None,
+            None,
         );
         assert_eq!(result, "-1");
     }
@@ -815,11 +1156,15 @@ mod tests {
             "0".to_string(),
             "0".to_string(),
             "0".to_string(),
+            None,
+            None,
         );
         assert_eq!(result, "-1");
     }
 }
 
+/// Slip fee levels are `Omnipool.SlipFeeLevel` values in percent of the full fee: `level_in` of the asset sold,
+/// `level_out` of the asset bought. Omitted = 100. Assumes no earlier trade of these assets in the block.
 #[wasm_bindgen]
 pub fn calculate_out_given_in(
     asset_in_reserve: String,
@@ -832,6 +1177,8 @@ pub fn calculate_out_given_in(
     asset_fee: String,
     protocol_fee: String,
     max_slip_fee: String,
+    asset_in_slip_fee_level: Option<String>,
+    asset_out_slip_fee_level: Option<String>,
 ) -> String {
     let reserve_in = parse_into!(u128, asset_in_reserve, error());
     let hub_reserve_in = parse_into!(u128, asset_in_hub_reserve, error());
@@ -842,9 +1189,17 @@ pub fn calculate_out_given_in(
     let shares_out = parse_into!(u128, asset_out_shares, error());
 
     let amount = parse_into!(u128, amount_in, error());
-    let asset_fee = Permill::from_float(parse_into!(f64, asset_fee, error()));
-    let protocol_fee = Permill::from_float(parse_into!(f64, protocol_fee, error()));
-    let max_slip_fee = Permill::from_float(parse_into!(f64, max_slip_fee, error()));
+    let asset_fee = permill(parse_into!(f64, asset_fee, error()));
+    let protocol_fee = permill(parse_into!(f64, protocol_fee, error()));
+    let max_slip_fee = permill(parse_into!(f64, max_slip_fee, error()));
+    let level_in = match parse_slip_fee_level(asset_in_slip_fee_level) {
+        Some(level) => level,
+        None => return error(),
+    };
+    let level_out = match parse_slip_fee_level(asset_out_slip_fee_level) {
+        Some(level) => level,
+        None => return error(),
+    };
 
     let asset_in = AssetReserveState {
         reserve: reserve_in,
@@ -863,12 +1218,17 @@ pub fn calculate_out_given_in(
     let slip = if max_slip_fee == Permill::zero() {
         None
     } else {
+        let (asset_in_hub_reserve, asset_in_max_slip_fee) =
+            apply_slip_fee_level(hub_reserve_in, max_slip_fee, level_in);
+        let (asset_out_hub_reserve, asset_out_max_slip_fee) =
+            apply_slip_fee_level(hub_reserve_out, max_slip_fee, level_out);
         Some(TradeSlipFees {
-            asset_in_hub_reserve: hub_reserve_in,
+            asset_in_hub_reserve,
             asset_in_delta: SignedBalance::zero(),
-            asset_out_hub_reserve: hub_reserve_out,
+            asset_out_hub_reserve,
             asset_out_delta: SignedBalance::zero(),
-            max_slip_fee,
+            asset_in_max_slip_fee,
+            asset_out_max_slip_fee,
         })
     };
 
@@ -889,6 +1249,8 @@ pub fn calculate_out_given_in(
     (*state_changes.asset_out.delta_reserve).to_string()
 }
 
+/// The slip fee level is `Omnipool.SlipFeeLevel.level_out` of the asset bought, in percent of the full fee.
+/// Omitted = 100. Assumes no earlier trade of the asset in the block.
 #[wasm_bindgen]
 pub fn calculate_out_given_lrna_in(
     asset_reserve: String,
@@ -897,14 +1259,19 @@ pub fn calculate_out_given_lrna_in(
     amount_in: String,
     asset_fee: String,
     max_slip_fee: String,
+    asset_out_slip_fee_level: Option<String>,
 ) -> String {
     let reserve = parse_into!(u128, asset_reserve, error());
     let hub_reserve = parse_into!(u128, asset_hub_reserve, error());
     let shares = parse_into!(u128, asset_shares, error());
 
     let amount = parse_into!(u128, amount_in, error());
-    let asset_fee = Permill::from_float(parse_into!(f64, asset_fee, error()));
-    let max_slip_fee = Permill::from_float(parse_into!(f64, max_slip_fee, error()));
+    let asset_fee = permill(parse_into!(f64, asset_fee, error()));
+    let max_slip_fee = permill(parse_into!(f64, max_slip_fee, error()));
+    let level = match parse_slip_fee_level(asset_out_slip_fee_level) {
+        Some(level) => level,
+        None => return error(),
+    };
 
     let asset = AssetReserveState {
         reserve,
@@ -916,23 +1283,27 @@ pub fn calculate_out_given_lrna_in(
     let slip = if max_slip_fee == Permill::zero() {
         None
     } else {
+        let (asset_hub_reserve, max_slip_fee) = apply_slip_fee_level(hub_reserve, max_slip_fee, level);
         Some(HubTradeSlipFees {
-            asset_hub_reserve: hub_reserve,
+            asset_hub_reserve,
             asset_delta: SignedBalance::zero(),
             max_slip_fee,
         })
     };
 
-    let state_changes =
-        if let Some(r) = hydra_dx_math::omnipool::calculate_sell_hub_state_changes(&asset, amount, asset_fee, slip.as_ref()) {
-            r
-        } else {
-            return error();
-        };
+    let state_changes = if let Some(r) =
+        hydra_dx_math::omnipool::calculate_sell_hub_state_changes(&asset, amount, asset_fee, slip.as_ref())
+    {
+        r
+    } else {
+        return error();
+    };
 
     (*state_changes.asset.delta_reserve).to_string()
 }
 
+/// Slip fee levels are `Omnipool.SlipFeeLevel` values in percent of the full fee: `level_in` of the asset sold,
+/// `level_out` of the asset bought. Omitted = 100. Assumes no earlier trade of these assets in the block.
 #[wasm_bindgen]
 pub fn calculate_in_given_out(
     asset_in_reserve: String,
@@ -945,6 +1316,8 @@ pub fn calculate_in_given_out(
     asset_fee: String,
     protocol_fee: String,
     max_slip_fee: String,
+    asset_in_slip_fee_level: Option<String>,
+    asset_out_slip_fee_level: Option<String>,
 ) -> String {
     let reserve_in = parse_into!(u128, asset_in_reserve, error());
     let hub_reserve_in = parse_into!(u128, asset_in_hub_reserve, error());
@@ -955,9 +1328,17 @@ pub fn calculate_in_given_out(
     let shares_out = parse_into!(u128, asset_out_shares, error());
 
     let amount = parse_into!(u128, amount_out, error());
-    let asset_fee = Permill::from_float(parse_into!(f64, asset_fee, error()));
-    let protocol_fee = Permill::from_float(parse_into!(f64, protocol_fee, error()));
-    let max_slip_fee = Permill::from_float(parse_into!(f64, max_slip_fee, error()));
+    let asset_fee = permill(parse_into!(f64, asset_fee, error()));
+    let protocol_fee = permill(parse_into!(f64, protocol_fee, error()));
+    let max_slip_fee = permill(parse_into!(f64, max_slip_fee, error()));
+    let level_in = match parse_slip_fee_level(asset_in_slip_fee_level) {
+        Some(level) => level,
+        None => return error(),
+    };
+    let level_out = match parse_slip_fee_level(asset_out_slip_fee_level) {
+        Some(level) => level,
+        None => return error(),
+    };
 
     let asset_in = AssetReserveState {
         reserve: reserve_in,
@@ -976,12 +1357,17 @@ pub fn calculate_in_given_out(
     let slip = if max_slip_fee == Permill::zero() {
         None
     } else {
+        let (asset_in_hub_reserve, asset_in_max_slip_fee) =
+            apply_slip_fee_level(hub_reserve_in, max_slip_fee, level_in);
+        let (asset_out_hub_reserve, asset_out_max_slip_fee) =
+            apply_slip_fee_level(hub_reserve_out, max_slip_fee, level_out);
         Some(TradeSlipFees {
-            asset_in_hub_reserve: hub_reserve_in,
+            asset_in_hub_reserve,
             asset_in_delta: SignedBalance::zero(),
-            asset_out_hub_reserve: hub_reserve_out,
+            asset_out_hub_reserve,
             asset_out_delta: SignedBalance::zero(),
-            max_slip_fee,
+            asset_in_max_slip_fee,
+            asset_out_max_slip_fee,
         })
     };
 
@@ -1002,6 +1388,8 @@ pub fn calculate_in_given_out(
     (*state_changes.asset_in.delta_reserve).to_string()
 }
 
+/// The slip fee level is `Omnipool.SlipFeeLevel.level_out` of the asset bought, in percent of the full fee.
+/// Omitted = 100. Assumes no earlier trade of the asset in the block.
 #[wasm_bindgen]
 pub fn calculate_lrna_in_given_out(
     asset_reserve: String,
@@ -1010,14 +1398,19 @@ pub fn calculate_lrna_in_given_out(
     amount_out: String,
     asset_fee: String,
     max_slip_fee: String,
+    asset_out_slip_fee_level: Option<String>,
 ) -> String {
     let reserve = parse_into!(u128, asset_reserve, error());
     let hub_reserve = parse_into!(u128, asset_hub_reserve, error());
     let shares = parse_into!(u128, asset_shares, error());
 
     let amount = parse_into!(u128, amount_out, error());
-    let asset_fee = Permill::from_float(parse_into!(f64, asset_fee, error()));
-    let max_slip_fee = Permill::from_float(parse_into!(f64, max_slip_fee, error()));
+    let asset_fee = permill(parse_into!(f64, asset_fee, error()));
+    let max_slip_fee = permill(parse_into!(f64, max_slip_fee, error()));
+    let level = match parse_slip_fee_level(asset_out_slip_fee_level) {
+        Some(level) => level,
+        None => return error(),
+    };
 
     let asset = AssetReserveState {
         reserve,
@@ -1029,8 +1422,9 @@ pub fn calculate_lrna_in_given_out(
     let slip = if max_slip_fee == Permill::zero() {
         None
     } else {
+        let (asset_hub_reserve, max_slip_fee) = apply_slip_fee_level(hub_reserve, max_slip_fee, level);
         Some(HubTradeSlipFees {
-            asset_hub_reserve: hub_reserve,
+            asset_hub_reserve,
             asset_delta: SignedBalance::zero(),
             max_slip_fee,
         })
@@ -1044,7 +1438,8 @@ pub fn calculate_lrna_in_given_out(
         return error();
     };
 
-    (*state_changes.asset.delta_hub_reserve + state_changes.fee.protocol_fee).to_string()
+    // delta_hub_reserve is what the pallet charges: it already includes the slip fee
+    (*state_changes.asset.delta_hub_reserve).to_string()
 }
 
 #[wasm_bindgen]
@@ -1092,8 +1487,8 @@ pub fn calculate_spot_price_with_fee(
     let reserve_b = parse_into!(u128, asset_b_reserve, error());
     let hub_reserve_b = parse_into!(u128, asset_b_hub_reserve, error());
 
-    let protocol_fee = Permill::from_float(parse_into!(f64, protocol_fee, error()));
-    let asset_fee = Permill::from_float(parse_into!(f64, asset_fee, error()));
+    let protocol_fee = permill(parse_into!(f64, protocol_fee, error()));
+    let asset_fee = permill(parse_into!(f64, asset_fee, error()));
 
     let asset_a = AssetReserveState {
         reserve: reserve_a,
@@ -1142,7 +1537,7 @@ pub fn calculate_lrna_spot_price_with_fee(
 ) -> String {
     let reserve = parse_into!(u128, asset_reserve, error());
     let hub_reserve = parse_into!(u128, asset_hub_reserve, error());
-    let asset_fee = Permill::from_float(parse_into!(f64, asset_fee, error()));
+    let asset_fee = permill(parse_into!(f64, asset_fee, error()));
 
     let asset = AssetReserveState {
         reserve,
